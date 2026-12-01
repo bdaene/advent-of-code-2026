@@ -1,0 +1,9 @@
+/.idea
+/.venv
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Personal puzzle inputs: do not publish
+/data/
+
