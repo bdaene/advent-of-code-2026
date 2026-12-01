@@ -26,9 +26,9 @@ uv run main.py 4 2 -i some_file.txt
 
 Copy `aoc_2026/_template.py` to `aoc_2026/dayNN.py`. It defines:
 
-- `parse(text: str) -> Data`, plus an optional `parse_partN(text)` override when a part needs different parsing;
+- `parse(text: str) -> Data`, run once and shared by both parts;
 - `part1(data)`, `part2(data)`. Parts that share logic alias or call each other (`part2 = part1`, or a
-  shared helper with different arguments).
+  shared helper with different arguments). Solvers must not mutate `data`.
 
 Copy `tests/_template.py` to `tests/test_dayNN.py`, set `DAY`, and add the examples from the puzzle text.
 
