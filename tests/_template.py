@@ -8,9 +8,13 @@ DAY = 0
 
 EXAMPLES = [
     # (part, example input, expected answer)
-    # (1, """\
-    # paste example here
-    # """, 0),
+    (
+        1,
+        """\
+paste example here
+""",
+        0,
+    ),
 ]
 
 
