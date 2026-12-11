@@ -1,6 +1,7 @@
 import pytest
 
 from aoc_2026 import solve
+from aoc_2026.day11 import parse, part2_fast, part2_slow
 
 DAY = 11
 
@@ -29,3 +30,8 @@ EXAMPLES = [
 @pytest.mark.parametrize(("part", "text", "expected"), EXAMPLES)
 def test_example(part: int, text: str, expected: int) -> None:
     assert solve(DAY, part, text) == expected
+
+
+def test_part2_fast():
+    operations = parse(OPERATIONS)
+    assert part2_fast(operations) == part2_slow(operations)

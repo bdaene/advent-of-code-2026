@@ -1,68 +1,94 @@
 import re
+from collections.abc import Generator, Iterable
+from dataclasses import dataclass
+from typing import Literal
 
-Operation = tuple[int, str, str | None, int | None]
+OPERATION = re.compile(r"acc = (?:acc \+ ([+-]?\d+)|([+-]?\d+) - acc)(?: if acc ([<>]) ([+-]?\d+))?")
+
+
+@dataclass(frozen=True)
+class Condition:
+    less_than: bool  # True for "acc < limit", False for "acc > limit"
+    limit: int
+
+    def check(self, value: int) -> bool:
+        return value < self.limit if self.less_than else value > self.limit
+
+    def split(self, values: range) -> tuple[range, range]:
+        """Split values into (passing, failing)."""
+        threshold = self.limit if self.less_than else self.limit + 1
+        below = range(values.start, min(values.stop, threshold))
+        above = range(max(values.start, threshold), values.stop)
+        return (below, above) if self.less_than else (above, below)
+
+
+@dataclass(frozen=True)
+class Operation:
+    argument: int
+    sign: Literal[1, -1]  # acc = argument + sign * acc
+    condition: Condition | None
+
+    @classmethod
+    def from_str(cls, string: str) -> Operation:
+        if not (m := OPERATION.fullmatch(string)):
+            raise ValueError(f"Invalid operation: {string}")
+
+        plus_arg, minus_arg, cond, limit = m.groups()
+        argument, sign = (int(plus_arg), 1) if plus_arg is not None else (int(minus_arg), -1)
+        condition = None if cond is None else Condition(less_than=cond == "<", limit=int(limit))
+        return cls(argument=argument, sign=sign, condition=condition)
+
+    def apply(self, value: int) -> int:
+        if self.condition is not None and not self.condition.check(value):
+            return value
+        return self.argument + self.sign * value
+
+    def reverse_apply(self, value: int) -> Generator[int]:
+        prev_value = self.sign * (value - self.argument)
+
+        if self.condition is None or self.condition.check(prev_value):
+            yield prev_value
+        if self.condition is not None and not self.condition.check(value):
+            yield value
+
+    def reverse_apply_range(self, values: range) -> Generator[range]:
+        if self.sign == 1:
+            prev_values = range(values.start - self.argument, values.stop - self.argument)
+        else:
+            prev_values = range(self.argument - values.stop + 1, self.argument - values.start + 1)
+
+        if self.condition is None:
+            yield prev_values
+            return
+        _, not_applied = self.condition.split(values)
+        applied, _ = self.condition.split(prev_values)
+        yield not_applied
+        yield applied
+
+
 Data = list[Operation]
-
-OPERATION = re.compile(r"acc = (acc|[+-]?\d+) ([+-]) (acc|[+-]?\d+)(?: if acc ([<>]) ([+-]?\d+))?")
 
 
 def parse(text: str) -> Data:
-    operations = []
-    for line in text.splitlines():
-        if m := OPERATION.match(line):
-            a, op, b, cond, limit = m.groups()
-            if op == "+":
-                a, b = b, a
-            a = int(a)
-            assert b == "acc"
-            limit = None if limit is None else int(limit)
-            assert (limit is None) == (cond is None)
-            operations.append((a, op, cond, limit))
-
-    return operations
+    return [Operation.from_str(line) for line in text.strip().splitlines()]
 
 
 def part1(data: Data, acc: int = 2026) -> int:
-    for a, op, cond, limit in data:
-        if cond == "<" and not (acc < limit):
-            continue
-        if cond == ">" and not (acc > limit):
-            continue
-        if op == "+":
-            acc = a + acc
-        elif op == "-":
-            acc = a - acc
-        else:
-            raise ValueError(f"Unknown op: {op}")
-
+    for operation in data:
+        acc = operation.apply(acc)
     return acc
 
 
 def part2_slow(data: Data, acc: int = 2026) -> int:
     accs = {acc}
-    for a, op, cond, limit in reversed(data):
-        new_accs = set()
-        for acc in accs:
-            if cond is not None and not ((cond == "<" and acc < limit) or (cond == ">" and acc > limit)):
-                new_accs.add(acc)
-            if op == "+":
-                prev_acc = acc - a
-            elif op == "-":
-                prev_acc = a - acc
-            else:
-                raise ValueError(f"Unknown op: {op}")
-            if cond is None or ((cond == "<" and prev_acc < limit) or (cond == ">" and prev_acc > limit)):
-                new_accs.add(prev_acc)
-        accs = new_accs
-
+    for operation in reversed(data):
+        accs = {prev_acc for acc in accs for prev_acc in operation.reverse_apply(acc)}
     return len(accs)
 
 
-def merge(ranges: list[range]) -> list[range]:
-    ranges.sort(key=lambda r: r.start)
-
+def merge(ranges: Iterable[range]) -> list[range]:
     merged_ranges = []
-    for r in ranges:
+    for r in sorted(ranges, key=lambda r_: r_.start):
         if r.start >= r.stop:
             continue
         if not merged_ranges or r.start > merged_ranges[-1].stop:
@@ -77,33 +103,8 @@ def merge(ranges: list[range]) -> list[range]:
 
 def part2_fast(data: Data, acc: int = 2026) -> int:
     accs = [range(acc, acc + 1)]
-    for a, op, cond, limit in reversed(data):
-        new_accs = []
-        for acc in accs:
-            if limit is not None:
-                if cond == "<":
-                    new_accs.append(range(max(limit, acc.start), acc.stop))
-                elif cond == ">":
-                    new_accs.append(range(acc.start, min(limit + 1, acc.stop)))
-                else:
-                    raise RuntimeError(f"Invalid cond: {cond, limit}")
-            if op == "+":
-                prev_acc = range(acc.start - a, acc.stop - a)
-            elif op == "-":
-                prev_acc = range(a - acc.stop + 1, a - acc.start + 1)
-            else:
-                raise ValueError(f"Unknown op: {op}")
-            if limit is None:
-                new_accs.append(prev_acc)
-            elif cond == "<":
-                new_accs.append(range(prev_acc.start, min(limit, prev_acc.stop)))
-            elif cond == ">":
-                new_accs.append(range(max(limit + 1, prev_acc.start), prev_acc.stop))
-            else:
-                raise RuntimeError(f"Invalid cond: {cond, limit}")
-
-        accs = merge(new_accs)
-
+    for operation in reversed(data):
+        accs = merge(prev_acc for acc in accs for prev_acc in operation.reverse_apply_range(acc))
     return sum(map(len, accs))
 
 
