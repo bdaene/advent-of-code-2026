@@ -1,7 +1,6 @@
 import re
-from collections.abc import Generator
 from functools import cache
-from heapq import heapify, heappop, heappush
+from heapq import heappop, heappush
 
 Room = list[str]
 Data = Rooms = dict[str, tuple[Room, Room]]
@@ -31,125 +30,101 @@ def parse(text: str) -> Data:
     return rooms
 
 
-Pos = tuple[int, int]
-Distances = dict[Pos, dict[Pos, int]]
+# A door is a (side, index) pair: the index-th level-0 door along that side of a room.
+# Both rooms sharing a border see the same doors, so crossing a border costs 1 step.
+Door = tuple[int, int]
+Distances = dict[Door, int]
 
-DIRECTIONS = ((0, 1), (-1, 0), (0, -1), (1, 0))
-
-
-def gen_neighbors(pos: Pos) -> Generator[Pos]:
-    row, col = pos
-    for dr, dc in DIRECTIONS:
-        yield row + dr, col + dc
+LEFT, TOP, RIGHT, BOTTOM = range(4)
+DIRECTIONS = ((0, -1), (-1, 0), (0, 1), (1, 0))  # indexed by side
 
 
-def get_distances_0(room: Room) -> Distances:
+def opposite(side: int) -> int:
+    return side ^ 2
+
+
+def get_distances_0(room: Room) -> dict[Door, Distances]:
     n = len(room)
-    # Rooms are squares with entries in the middle of each side
+    # Mundane rooms are squares with a door in the middle of each side
+    door_cells = {
+        (n // 2, 0): (LEFT, 0),
+        (0, n // 2): (TOP, 0),
+        (n // 2, n - 1): (RIGHT, 0),
+        (n - 1, n // 2): (BOTTOM, 0),
+    }
     distances = {}
-    for entry in ((n // 2, 0), (0, n // 2), (n - 1, n // 2), (n // 2, n - 1)):
-        entry_distances = {}
-        to_visit = [(row, col) for row, col in gen_neighbors(entry) if 0 < row < n - 1 and 0 < col < n - 1]
-        visited, distance = {entry}, 1
+    for start, door in door_cells.items():
+        door_distances = {}
+        to_visit, visited, distance = [start], {start}, 0
         while to_visit:
             next_to_visit = []
             distance += 1
-            for pos in to_visit:
-                for pos_ in gen_neighbors(pos):
-                    row_, col_ = pos_
-                    if not (0 <= row_ < n and 0 <= col_ < n):
-                        entry_distances[(row_, col_)] = distance
+            for row, col in to_visit:
+                for dr, dc in DIRECTIONS:
+                    pos = row + dr, col + dc
+                    if not (0 <= pos[0] < n and 0 <= pos[1] < n) or pos in visited or room[pos[0]][pos[1]] != ".":
                         continue
-                    if pos_ in visited or room[row_][col_] != ".":
-                        continue
-                    visited.add(pos_)
-                    next_to_visit.append(pos_)
+                    visited.add(pos)
+                    next_to_visit.append(pos)
+                    if pos in door_cells:
+                        door_distances[door_cells[pos]] = distance
             to_visit = next_to_visit
-        distances[entry] = entry_distances
+        distances[door] = door_distances
     return distances
 
 
-INF = 10**100
-
-
-def part1(rooms: Rooms, max_level: int = 6) -> int:
-    distances_0 = {
-        room_name: get_distances_0(mundane_room) for room_name, (recursive_room, mundane_room) in rooms.items()
-    }
+def part1(rooms: Rooms, max_level: int = 9) -> int:
+    distances_0 = {room_name: get_distances_0(mundane_room) for room_name, (_, mundane_room) in rooms.items()}
     n = len(rooms["T"][0])
 
     @cache
-    def get_distances(entry: Pos, level: int, room_name: str) -> dict[Pos, int]:
+    def get_distances(level: int, room_name: str, entry: Door | None) -> Distances:
+        """Distances from the entry door (or from all right doors at once if None) to the other doors."""
         if level == 0:
-            return distances_0[room_name][entry]
+            distances = distances_0[room_name][entry or (RIGHT, 0)]
+            return {door: d for door, d in distances.items() if entry or door[0] != RIGHT}
 
-        size, lower_size = n ** (level + 1), n**level
-        to_visit = [(0, entry)]
-        visited, distances = {entry: 0}, {}
+        grid, lower = rooms[room_name][0], n ** (level - 1)
+        to_visit, visited, distances = [], {}, {}
+
+        def reach(r_row: int, r_col: int, side: int, index: int, distance: int) -> None:
+            # Reached a door of sub-room (r_row, r_col): cross it into the neighbor or leave this room
+            dr, dc = DIRECTIONS[side]
+            r_row_, r_col_ = r_row + dr, r_col + dc
+            if 0 <= r_row_ < n and 0 <= r_col_ < n:
+                node = (r_row_, r_col_, opposite(side), index)
+                if visited.get(node, distance + 2) > distance + 1:
+                    visited[node] = distance + 1
+                    heappush(to_visit, (distance + 1, node))
+                return
+            if entry is None and side == RIGHT:
+                return
+            door = (side, (r_row if side in (LEFT, RIGHT) else r_col) * lower + index)
+            if door != entry and distances.get(door, distance + 1) > distance:
+                distances[door] = distance
+
+        if entry is None:
+            for r_row in range(n):
+                for (side, index), d in get_distances(level - 1, grid[r_row][n - 1], None).items():
+                    reach(r_row, n - 1, side, index, d)
+        else:
+            side, index = entry
+            r_index, l_index = divmod(index, lower)
+            r_row, r_col = {LEFT: (r_index, 0), TOP: (0, r_index), RIGHT: (r_index, n - 1), BOTTOM: (n - 1, r_index)}[
+                side
+            ]
+            node = (r_row, r_col, side, l_index)
+            visited[node] = 0
+            to_visit.append((0, node))
+
         while to_visit:
-            distance, pos = heappop(to_visit)
-            if visited[pos] < distance:
+            distance, node = heappop(to_visit)
+            if visited[node] < distance:
                 continue
-            row, col = pos
-            r_row, l_row = divmod(row, lower_size)
-            r_col, l_col = divmod(col, lower_size)
-            lower_distances = get_distances((l_row, l_col), level - 1, rooms[room_name][0][r_row][r_col])
-            for (l_row_, l_col_), d in lower_distances.items():
-                row_ = r_row * lower_size + l_row_
-                col_ = r_col * lower_size + l_col_
-                pos_ = (row_, col_)
-                distance_ = distance + d
-                if visited.get(pos_, INF) <= distance_:
-                    continue
-                visited[pos_] = distance_
-                if not (0 <= row_ < size and 0 <= col_ < size):
-                    distances[pos_] = distance_
-                else:
-                    heappush(to_visit, (distance_, pos_))
+            r_row, r_col, side, index = node
+            for (side_, index_), d in get_distances(level - 1, grid[r_row][r_col], (side, index)).items():
+                reach(r_row, r_col, side_, index_, distance + d)
 
         return distances
 
-    def get_min_distance_to_left_border() -> int:
-        max_size = n ** (max_level + 1)
-        entries = [(row, max_size - 1) for row in range(n // 2, max_size, n)]
-        if max_level == 0:
-            return (
-                min(
-                    distance
-                    for entry in entries
-                    for (row, col), distance in distances_0["T"][entry].items()
-                    if col == -1
-                )
-                - 1
-            )
-
-        size, lower_size = n ** (max_level + 1), n**max_level
-        to_visit = [(max_size, 0, entry) for entry in entries]
-        heapify(to_visit)
-        visited = {entry: 0 for entry in entries}
-        while to_visit:
-            estimate, distance, pos = heappop(to_visit)
-            if visited.get(pos, INF) < distance:
-                continue
-            row, col = pos
-            if not (0 <= row < size and 0 <= col < size):
-                if col < 0:
-                    return distance - 1
-                else:
-                    continue
-            r_row, l_row = divmod(row, lower_size)
-            r_col, l_col = divmod(col, lower_size)
-            lower_distances = get_distances((l_row, l_col), max_level - 1, rooms["T"][0][r_row][r_col])
-            for (l_row_, l_col_), d in lower_distances.items():
-                row_ = r_row * lower_size + l_row_
-                col_ = r_col * lower_size + l_col_
-                pos_ = (row_, col_)
-                distance_ = distance + d
-                if visited.get(pos_, INF) <= distance_:
-                    continue
-                visited[pos_] = distance_
-                heappush(to_visit, (col_ + distance_, distance_, pos_))
-
-        raise ValueError("No path found")
-
-    return get_min_distance_to_left_border()
+    return min(d for (side, _), d in get_distances(max_level, "T", None).items() if side == LEFT)
